@@ -128,8 +128,7 @@ def main() -> int:
         risk_enabled=True,
         portfolio_diversity_enabled=True,
     )
-    sources = 
-  os.getenv("SCREEN_SNAPSHOT_SOURCES", "").strip()
+      sources = os.getenv("SCREEN_SNAPSHOT_SOURCES", "").strip()
     if sources:
         config.snapshot_source_priority = [s.strip() for s in sources.split(",") if s.strip()]
 
