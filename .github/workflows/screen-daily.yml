@@ -28,7 +28,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-            - name: 执行选股
+      - name: 执行选股
         env:
           SCREEN_STRATEGIES: 'volume_breakout,capital_heat,shrink_pullback'
           SCREEN_PER_STRATEGY: '5'
