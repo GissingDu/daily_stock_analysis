@@ -2,17 +2,8 @@ name: 每日选股
 
 on:
   schedule:
-    - cron: '30 9 * * 1-5'      # UTC 09:30 = 北京 17:30
+    - cron: '30 9 * * 1-5'
   workflow_dispatch:
-    inputs:
-      strategy:
-        description: '策略名'
-        required: false
-        default: 'volume_breakout'
-      max_output:
-        description: '候选数量'
-        required: false
-        default: '5'
 
 concurrency:
   group: stock-screening
@@ -39,9 +30,11 @@ jobs:
 
       - name: 执行选股
         env:
-          SCREEN_STRATEGY: ${{ inputs.strategy || 'volume_breakout' }}
-          SCREEN_MAX_OUTPUT: ${{ inputs.max_output || '5' }}
+          SCREEN_STRATEGY: 'volume_breakout'
+          SCREEN_MAX_OUTPUT: '5'
           SCREEN_USE_LLM: 'false'
+          SCREEN_SNAPSHOT_SOURCES: 'em_datacenter,akshare_em,sina,efinance'
+          SCREENING_EASTMONEY_MIN_INTERVAL_SEC: '1.5'
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
           WECHAT_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
         run: python scripts/screen_daily.py
