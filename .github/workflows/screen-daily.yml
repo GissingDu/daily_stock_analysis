@@ -12,7 +12,7 @@ concurrency:
 jobs:
   screen:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: 检出代码
         uses: actions/checkout@v5
@@ -35,14 +35,36 @@ jobs:
           SCREEN_USE_LLM: 'false'
           SCREEN_SNAPSHOT_SOURCES: 'em_datacenter,akshare_em,sina,efinance'
           SCREENING_EASTMONEY_MIN_INTERVAL_SEC: '1.5'
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
           WECHAT_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
         run: python scripts/screen_daily.py
+
+      - name: 分析选出的票
+        continue-on-error: true
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          WECHAT_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
+          STOCK_LIST: ''
+        run: |
+          CODES="$(cat data/picks_codes.txt 2>/dev/null | tr -d '\n' || true)"
+          if [ -z "$CODES" ]; then
+            echo "无候选，跳过深度分析"
+            exit 0
+          fi
+          echo "开始分析: $CODES"
+          python main.py --stocks "$CODES"
 
       - name: 上传结果
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: screening-result
-          path: data/screening_result.json
+          path: |
+            data/screening_result.json
+            data/picks_codes.txt
           if-no-files-found: ignore
