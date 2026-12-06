@@ -1,0 +1,55 @@
+name: 每日选股
+
+on:
+  schedule:
+    - cron: '30 9 * * 1-5'      # UTC 09:30 = 北京 17:30
+  workflow_dispatch:
+    inputs:
+      strategy:
+        description: '策略名'
+        required: false
+        default: 'volume_breakout'
+      max_output:
+        description: '候选数量'
+        required: false
+        default: '5'
+
+concurrency:
+  group: stock-screening
+  cancel-in-progress: false
+
+jobs:
+  screen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v5
+
+      - name: 设置 Python 环境
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 执行选股
+        env:
+          SCREEN_STRATEGY: ${{ inputs.strategy || 'volume_breakout' }}
+          SCREEN_MAX_OUTPUT: ${{ inputs.max_output || '5' }}
+          SCREEN_USE_LLM: 'false'
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          WECHAT_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
+        run: python scripts/screen_daily.py
+
+      - name: 上传结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screening-result
+          path: data/screening_result.json
+          if-no-files-found: ignore
