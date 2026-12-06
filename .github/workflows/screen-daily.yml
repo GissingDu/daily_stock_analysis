@@ -28,10 +28,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: 执行选股
+            - name: 执行选股
         env:
-          SCREEN_STRATEGY: 'volume_breakout'
-          SCREEN_MAX_OUTPUT: '5'
+          SCREEN_STRATEGIES: 'volume_breakout,capital_heat,shrink_pullback'
+          SCREEN_PER_STRATEGY: '5'
+          SCREEN_FINAL_N: '5'
           SCREEN_USE_LLM: 'false'
           SCREEN_SNAPSHOT_SOURCES: 'em_datacenter,akshare_em,sina,efinance'
           SCREENING_EASTMONEY_MIN_INTERVAL_SEC: '1.5'
