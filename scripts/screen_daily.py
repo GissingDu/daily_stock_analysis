@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""每日选股：调用 DSA 内置选股引擎，把候选推送到手机。"""
+"""每日选股 -> 推送 -> 输出候选代码供后续分析。"""
 from __future__ import annotations
 
 import json
 import os
+import smtplib
 import sys
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
+from email.header import Header
+from email.mime.text import MIMEText
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,31 +19,65 @@ sys.path.insert(0, str(ROOT))
 
 BJT = timezone(timedelta(hours=8))
 OUT_PATH = ROOT / "data" / "screening_result.json"
+CODES_PATH = ROOT / "data" / "picks_codes.txt"
 
 
 def log(msg):
     print("[screen] " + str(msg), flush=True)
 
 
-def push(text):
+def send_email(text):
+    sender = os.getenv("EMAIL_SENDER", "").strip()
+    password = os.getenv("EMAIL_PASSWORD", "").strip()
+    if not sender or not password:
+        return False
+    to_addr = os.getenv("EMAIL_TO", "").strip() or sender
+    host = os.getenv("EMAIL_SMTP_HOST", "smtp.qq.com").strip() or "smtp.qq.com"
+    port = int(os.getenv("EMAIL_SMTP_PORT", "465") or 465)
+    msg = MIMEText(text, "plain", "utf-8")
+    msg["Subject"] = Header("选股 " + datetime.now(BJT).strftime("%m-%d %H:%M"), "utf-8")
+    msg["From"] = sender
+    msg["To"] = to_addr
+    server = smtplib.SMTP_SSL(host, port, timeout=25)
+    server.login(sender, password)
+    server.sendmail(sender, [to_addr], msg.as_string())
+    server.quit()
+    log("邮件已发送 -> %s" % to_addr)
+    return True
+
+
+def send_webhook(text):
     import requests
-    text = text[:900]
-    feishu = os.getenv("FEISHU_WEBHOOK_URL", "").strip()
-    wechat = os.getenv("WECHAT_WEBHOOK_URL", "").strip()
-    if feishu:
+    sent = False
+    targets = [
+        ("FEISHU_WEBHOOK_URL", {"msg_type": "text", "content": {"text": text}}),
+        ("WECHAT_WEBHOOK_URL", {"msgtype": "text", "text": {"content": text}}),
+    ]
+    for key, payload in targets:
+        url = os.getenv(key, "").strip()
+        if not url:
+            continue
         try:
-            r = requests.post(feishu, json={"msg_type": "text", "content": {"text": text}}, timeout=15)
-            log("飞书推送 HTTP %s" % r.status_code)
+            resp = requests.post(url, json=payload, timeout=15)
+            log(key + " HTTP " + str(resp.status_code))
+            sent = True
         except Exception as exc:
-            log("飞书推送失败: %s" % exc)
-    if wechat:
-        try:
-            r = requests.post(wechat, json={"msgtype": "text", "text": {"content": text}}, timeout=15)
-            log("企微推送 HTTP %s" % r.status_code)
-        except Exception as exc:
-            log("企微推送失败: %s" % exc)
-    if not feishu and not wechat:
-        log("未配置推送渠道，结果只打印在日志里")
+            log(key + " 失败: " + str(exc))
+    return sent
+
+
+def push(text):
+    done = False
+    try:
+        done = send_email(text) or done
+    except Exception as exc:
+        log("邮件发送失败: " + str(exc))
+    try:
+        done = send_webhook(text) or done
+    except Exception as exc:
+        log("webhook 发送失败: " + str(exc))
+    if not done:
+        log("未配置任何推送渠道，结果只打印在日志里")
 
 
 def build_text(result, elapsed):
@@ -135,6 +172,10 @@ def main():
     }
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    CODES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CODES_PATH.write_text(",".join(p.code for p in result.picks), encoding="utf-8")
+    log("候选代码: " + (CODES_PATH.read_text(encoding="utf-8") or "(空)"))
 
     text = build_text(result, elapsed)
     print(text, flush=True)
