@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""每日选股 -> 推送 -> 输出候选代码供后续分析。"""
+"""多策略选股 -> 合并去重 -> 精选 -> 推送 -> 输出候选代码。"""
 from __future__ import annotations
 
 import json
@@ -20,6 +20,20 @@ sys.path.insert(0, str(ROOT))
 BJT = timezone(timedelta(hours=8))
 OUT_PATH = ROOT / "data" / "screening_result.json"
 CODES_PATH = ROOT / "data" / "picks_codes.txt"
+
+DEFAULT_STRATEGIES = "volume_breakout,capital_heat,shrink_pullback"
+SHORT_NAME = {
+    "volume_breakout": "突破",
+    "capital_heat": "资金",
+    "shrink_pullback": "回踩",
+    "momentum_quality": "趋势",
+    "oversold_reversal": "超跌",
+    "quality_value": "价值",
+    "balanced_alpha": "均衡",
+    "low_volatility_quality": "低波",
+    "blue_chip_income": "蓝筹",
+    "dual_low": "双低",
+}
 
 
 def log(msg):
@@ -80,27 +94,27 @@ def push(text):
         log("未配置任何推送渠道，结果只打印在日志里")
 
 
-def build_text(result, elapsed):
+def build_text(entries, strategy_stats, snapshot_count, elapsed):
     lines = []
     ts = datetime.now(BJT).strftime("%Y-%m-%d %H:%M")
-    lines.append("选股 %s | %s" % (result.strategy, ts))
-    lines.append("快照 %s -> 过滤后 %s -> 选出 %s" % (
-        result.snapshot_count, result.after_filter_count, len(result.picks)))
-    for note in list(result.degradation)[:2]:
-        lines.append("警告 " + str(note))
-    for err in list(result.source_errors)[:2]:
-        lines.append("数据源 " + str(err))
-    if not result.picks:
+    lines.append("选股 多策略 | %s" % ts)
+    detail = " / ".join("%s%d" % (SHORT_NAME.get(n, n), c) for n, c in strategy_stats)
+    lines.append("快照 %s | %s -> 合并精选 %s" % (snapshot_count, detail, len(entries)))
+    if not entries:
         lines.append("本轮无候选")
-    for i, p in enumerate(result.picks, 1):
-        lines.append("")
-        head = "%d. %s %s" % (i, p.code, p.name)
+    for i, entry in enumerate(entries, 1):
+        p = entry["pick"]
+        hits = entry["hits"]
+        star = "★" * min(len(hits), 3)
+        head = "%d. %s %s %s" % (i, star, p.code, p.name)
         if p.price:
             head += " %.2f" % p.price
         if p.change_pct:
             head += " (%+.2f%%)" % p.change_pct
+        lines.append("")
         lines.append(head)
-        bits = []
+        names = "+".join(SHORT_NAME.get(h, h) for h in hits)
+        bits = ["命中 " + names]
         if p.final_score:
             bits.append("分 %.1f" % p.final_score)
         if p.signal_score:
@@ -109,8 +123,7 @@ def build_text(result, elapsed):
             bits.append("量比 %.2f" % p.volume_ratio)
         if p.turnover_rate:
             bits.append("换手 %.2f%%" % p.turnover_rate)
-        if bits:
-            lines.append("   " + " | ".join(bits))
+        lines.append("   " + " | ".join(bits))
         bits2 = []
         if p.breakout_20d_pct is not None:
             bits2.append("20日突破 %+.2f%%" % p.breakout_20d_pct)
@@ -129,8 +142,10 @@ def build_text(result, elapsed):
 
 
 def main():
-    strategy = os.getenv("SCREEN_STRATEGY", "volume_breakout").strip() or "volume_breakout"
-    max_output = int(os.getenv("SCREEN_MAX_OUTPUT", "5") or 5)
+    raw = os.getenv("SCREEN_STRATEGIES", "") or os.getenv("SCREEN_STRATEGY", "") or DEFAULT_STRATEGIES
+    strategies = [s.strip() for s in raw.split(",") if s.strip()]
+    per_strategy = int(os.getenv("SCREEN_PER_STRATEGY", "5") or 5)
+    final_n = int(os.getenv("SCREEN_FINAL_N", "5") or 5)
     use_llm = os.getenv("SCREEN_USE_LLM", "false").strip().lower() in {"1", "true", "yes", "on"}
 
     from src.services.screening.config import Config
@@ -145,39 +160,72 @@ def main():
         config.llm_api_key = os.getenv("OPENAI_API_KEY", "")
         config.llm_base_url = os.getenv("OPENAI_BASE_URL", "")
 
-    log("策略=%s 数量=%s LLM=%s 源=%s" % (
-        strategy, max_output, use_llm, config.snapshot_source_priority))
+    log("策略=%s 每个%s只 精选%s LLM=%s 源=%s" % (
+        strategies, per_strategy, final_n, use_llm, config.snapshot_source_priority))
+
     started = time.time()
-    result = screen(strategy, market="cn", max_output=max_output, use_llm=use_llm, config=config)
+    merged = {}
+    strategy_stats = []
+    snapshot_count = 0
+
+    for name in strategies:
+        try:
+            log("开始策略 " + name)
+            result = screen(name, market="cn", max_output=per_strategy, use_llm=use_llm, config=config)
+        except Exception as exc:
+            log("策略 %s 失败: %s" % (name, exc))
+            continue
+        snapshot_count = max(snapshot_count, result.snapshot_count)
+        log("策略 %s: 快照 %s 过滤后 %s 选出 %s" % (
+            name, result.snapshot_count, result.after_filter_count, len(result.picks)))
+        strategy_stats.append((name, len(result.picks)))
+        for p in result.picks:
+            entry = merged.get(p.code)
+            if entry is None:
+                merged[p.code] = {"pick": p, "hits": [name]}
+            else:
+                entry["hits"].append(name)
+                if (p.final_score or 0) > (entry["pick"].final_score or 0):
+                    entry["pick"] = p
+
+    ranked = sorted(merged.values(), key=lambda e: (-len(e["hits"]), -(e["pick"].final_score or 0)))
+    top = ranked[:final_n]
     elapsed = time.time() - started
 
     payload = {
         "generated_at": datetime.now(BJT).isoformat(),
-        "strategy": result.strategy,
-        "snapshot_count": result.snapshot_count,
-        "after_filter_count": result.after_filter_count,
-        "degradation": list(result.degradation),
-        "source_errors": list(result.source_errors),
+        "strategies": strategies,
+        "snapshot_count": snapshot_count,
+        "strategy_stats": [{"strategy": n, "count": c} for n, c in strategy_stats],
+        "merged_count": len(merged),
         "picks": [
             {
-                "rank": p.rank, "code": p.code, "name": p.name, "price": p.price,
-                "change_pct": p.change_pct, "final_score": p.final_score,
-                "screen_score": p.screen_score, "signal_score": p.signal_score,
-                "volume_ratio": p.volume_ratio, "turnover_rate": p.turnover_rate,
-                "breakout_20d_pct": p.breakout_20d_pct, "industry": p.industry,
-                "risk_level": p.risk_level, "ranking_reason": p.ranking_reason,
+                "code": e["pick"].code,
+                "name": e["pick"].name,
+                "hits": e["hits"],
+                "hit_count": len(e["hits"]),
+                "price": e["pick"].price,
+                "change_pct": e["pick"].change_pct,
+                "final_score": e["pick"].final_score,
+                "signal_score": e["pick"].signal_score,
+                "volume_ratio": e["pick"].volume_ratio,
+                "turnover_rate": e["pick"].turnover_rate,
+                "breakout_20d_pct": e["pick"].breakout_20d_pct,
+                "industry": e["pick"].industry,
+                "risk_level": e["pick"].risk_level,
+                "ranking_reason": e["pick"].ranking_reason,
             }
-            for p in result.picks
+            for e in top
         ],
     }
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     CODES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CODES_PATH.write_text(",".join(p.code for p in result.picks), encoding="utf-8")
+    CODES_PATH.write_text(",".join(e["pick"].code for e in top), encoding="utf-8")
     log("候选代码: " + (CODES_PATH.read_text(encoding="utf-8") or "(空)"))
 
-    text = build_text(result, elapsed)
+    text = build_text(top, strategy_stats, snapshot_count, elapsed)
     print(text, flush=True)
     push(text)
 
